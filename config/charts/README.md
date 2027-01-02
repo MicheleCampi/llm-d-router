@@ -1304,7 +1304,7 @@ Configures routing policies, target Gateway interfaces, and priority objectives 
 | **Parameter Name** | **Description** | **Default** |
 | :--- | :--- | :--- |
 | `provider.name` | Name of Gateway implementation. Options: `[none, agentgateway, gke, istio]`. | `none` |
-| `provider.agentgateway.endpointPickerTimeout` | `requestTimeout` of the `AgentgatewayPolicy` on the EPP Service: how long agentgateway waits for EPP to answer a request (its own default is 10s). Raise it above the longest time EPP can hold a request in its flow-control queue. Takes effect with agentgateway v1.8.0 or later. | `300s` |
+| `provider.agentgateway.endpointPickerTimeout` | `requestTimeout` of the `AgentgatewayPolicy` on each EPP Service: how long agentgateway waits for EPP to answer a request (its own default is 10s). Raise it above the longest time EPP can hold a request in its flow-control queue. Above `300s`, also raise `httpRoute.requestTimeout`, or the request timeout of your own `HTTPRoute` when `httpRoute.create` is `false`: agentgateway counts the route timeout from the arrival of the request until the response headers, EPP's answer included. Takes effect with agentgateway v1.7.0 or later. | `300s` |
 | `provider.istio.destinationRule.host` | Custom host value for Istio DestinationRule. | `""` |
 | `provider.istio.destinationRule.trafficPolicy.connectionPool` | Connection pool settings for Istio DestinationRule. | `{}` |
 | `provider.gke.backendTimeoutSec` | `timeoutSec` of the `GCPBackendPolicy`. Raise it above the longest time EPP can hold a request in its flow-control queue. | `300` |

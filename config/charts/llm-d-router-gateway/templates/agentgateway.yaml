@@ -1,12 +1,16 @@
-{{- if eq (lower .Values.provider.name) "agentgateway" }}
-{{- $timeout := toString ((.Values.provider.agentgateway | default dict).endpointPickerTimeout | default "") }}
-{{- if not (regexMatch "^([0-9]{1,5}(h|m|s|ms)){1,4}$" $timeout) }}
-{{- fail (printf ".Values.provider.agentgateway.endpointPickerTimeout must be a duration of up to four <number><h|m|s|ms> parts such as 300s or 1h30m, got %q" $timeout) }}
+{{/*
+The requestTimeout of the AgentgatewayPolicy: provider.agentgateway.endpointPickerTimeout, or 300s when the key
+is absent, as in a release upgraded with --reuse-values from a chart without it.
+*/}}
+{{- define "llm-d-router-gateway.agentgateway.timeout" -}}
+{{- $agw := .Values.provider.agentgateway | default dict }}
+{{- $timeout := "300s" }}
+{{- if hasKey $agw "endpointPickerTimeout" }}
+  {{- $timeout = toString ($agw.endpointPickerTimeout | default "") }}
 {{- end }}
-{{- if regexMatch "^(0{1,5}(h|m|s|ms)){1,4}$" $timeout }}
-{{- fail (printf ".Values.provider.agentgateway.endpointPickerTimeout must be greater than zero, got %q" $timeout) }}
-{{- end }}
----
+{{- $timeout }}
+{{- end -}}
+{{- define "llm-d-router-gateway.agentgateway" -}}
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayPolicy
 metadata:
@@ -21,5 +25,15 @@ spec:
     name: {{ include "llm-d-router.name" . }}
   backend:
     http:
-      requestTimeout: {{ $timeout | quote }}
+      requestTimeout: {{ include "llm-d-router-gateway.agentgateway.timeout" . | quote }}
+{{- end -}}
+{{- if eq (lower .Values.provider.name) "agentgateway" }}
+{{- $timeout := include "llm-d-router-gateway.agentgateway.timeout" . }}
+{{- if not (regexMatch "^([0-9]{1,5}(h|m|s|ms)){1,4}$" $timeout) }}
+{{- fail (printf ".Values.provider.agentgateway.endpointPickerTimeout must be a duration of up to four <number><h|m|s|ms> parts such as 300s or 1h30m, got %q" $timeout) }}
+{{- end }}
+{{- if regexMatch "^(0{1,5}(h|m|s|ms)){1,4}$" $timeout }}
+{{- fail (printf ".Values.provider.agentgateway.endpointPickerTimeout must be greater than zero, got %q" $timeout) }}
+{{- end }}
+{{ include "llm-d-router.forEachEPP" (dict "root" . "template" "llm-d-router-gateway.agentgateway") }}
 {{- end }}

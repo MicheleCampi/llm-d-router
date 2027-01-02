@@ -104,6 +104,7 @@ test_cases_llm_d_router_gateway["coordinator"]="${coordinator_gateway_flags} --s
 test_cases_llm_d_router_gateway["coordinator-gke"]="${coordinator_gateway_flags} --set provider.name=gke"
 test_cases_llm_d_router_gateway["coordinator-per-role"]="${coordinator_gateway_flags} --set router.coordinator.eppTopology=perRole --set router.inferenceObjectives[0].name=batch --set router.inferenceObjectives[0].priority=1"
 test_cases_llm_d_router_gateway["coordinator-per-role-gke"]="${coordinator_gateway_flags} --set router.coordinator.eppTopology=perRole --set provider.name=gke --set router.coordinator.roles.encode.enabled=true"
+test_cases_llm_d_router_gateway["coordinator-per-role-agentgateway"]="${coordinator_gateway_flags} --set router.coordinator.eppTopology=perRole --set provider.name=agentgateway --set router.coordinator.roles.encode.enabled=true"
 coordinator_frontend_flags="--kube-version 1.29.0 --set router.coordinator.frontend.enabled=true --set router.coordinator.frontend.image.registry=ghcr.io/llm-d --set router.coordinator.frontend.image.repository=frontend --set router.coordinator.frontend.image.tag=dev"
 test_cases_llm_d_router_gateway["coordinator-loopback"]="${coordinator_gateway_flags} ${coordinator_frontend_flags} --set router.coordinator.config.pipeline.worker_protocol=grpc"
 test_cases_llm_d_router_gateway["gke-provider"]="--set provider.name=gke --set router.modelServers.matchLabels.app=llm-instance-gateway"
@@ -195,12 +196,18 @@ for key in "${!test_cases_llm_d_router_gateway[@]}"; do
 
   agw_yaml="${output_dir}/llm-d-router-gateway/templates/agentgateway.yaml"
   case "${key}" in
-    agentgateway-provider|agentgateway-provider-timeout)
+    agentgateway-provider|agentgateway-provider-timeout|coordinator-per-role-agentgateway)
       want_timeout=300s
       [ "${key}" == "agentgateway-provider-timeout" ] && want_timeout=900s
-      if ! grep -q "kind: AgentgatewayPolicy" "${agw_yaml}" || ! grep -q "requestTimeout: \"${want_timeout}\"" "${agw_yaml}" \
-        || [ "$(${YQ} '.spec.targetRefs[0].name' "${agw_yaml}")" != "$(${YQ} 'select(.kind == "InferencePool") | .spec.endpointPickerRef.name' "${output_dir}/llm-d-router-gateway/templates/epp.yaml")" ]; then
-        echo "Validation failed: AgentgatewayPolicy with requestTimeout ${want_timeout} on the InferencePool's endpoint picker Service not rendered for test: ${key}"
+      epp_yaml="${output_dir}/llm-d-router-gateway/templates/epp.yaml"
+      # One policy for each InferencePool, on the Service that its endpointPickerRef names, and that Service is rendered.
+      want_policies=$("${YQ}" -N 'select(.kind == "InferencePool") | .spec.endpointPickerRef.name' "${epp_yaml}" | sort | sed "s|.*|& Service/& ${want_timeout}|")
+      policies=$("${YQ}" -N 'select(.kind == "AgentgatewayPolicy") | .metadata.name + " " + .spec.targetRefs[0].kind + "/" + .spec.targetRefs[0].name + " " + .spec.backend.http.requestTimeout' "${agw_yaml}" | sort)
+      services=$("${YQ}" -N 'select(.kind == "Service") | .metadata.name' "${epp_yaml}")
+      missing_services=$("${YQ}" -N 'select(.kind == "AgentgatewayPolicy") | .spec.targetRefs[0].name' "${agw_yaml}" | grep -vxF -f <(echo "${services}") || true)
+      if [ -z "${want_policies}" ] || [ "${policies}" != "${want_policies}" ] || [ -n "${missing_services}" ]; then
+        echo "Validation failed: no AgentgatewayPolicy with requestTimeout ${want_timeout} on each InferencePool's endpoint picker Service for test: ${key}:"
+        echo "${policies}"
         exit 1
       fi
       ;;
@@ -457,6 +464,21 @@ for bad_timeout in "0s" "0m0s"; do
   expect_reject llm-d-router-gateway "provider.agentgateway.endpointPickerTimeout must be greater than zero" \
     --set router.modelServers.matchLabels.app=llm-instance-gateway --set provider.name=agentgateway \
     --set-string provider.agentgateway.endpointPickerTimeout="${bad_timeout}"
+done
+# An explicit number or boolean is not read as the default.
+for bad_timeout in "0" "false"; do
+  expect_reject llm-d-router-gateway "provider.agentgateway.endpointPickerTimeout must be a duration" \
+    --set router.modelServers.matchLabels.app=llm-instance-gateway --set provider.name=agentgateway \
+    --set provider.agentgateway.endpointPickerTimeout="${bad_timeout}"
+done
+echo "Verifying a release without provider.agentgateway.endpointPickerTimeout, as after helm upgrade --reuse-values, gets 300s..."
+for absent in provider.agentgateway=null provider.agentgateway.endpointPickerTimeout=null; do
+  agw_timeout=$("${HELM}" template "${SCRIPT_ROOT}/config/charts/llm-d-router-gateway" --set router.modelServers.matchLabels.app=llm-instance-gateway \
+    --set provider.name=agentgateway --set "${absent}" | "${YQ}" -N 'select(.kind == "AgentgatewayPolicy") | .spec.backend.http.requestTimeout')
+  if [ "${agw_timeout}" != "300s" ]; then
+    echo "With ${absent}, the AgentgatewayPolicy has requestTimeout '${agw_timeout}', not 300s"
+    exit 1
+  fi
 done
 
 echo "Verifying latency predictor service mode keeps EPP config checksum and scheduling..."
