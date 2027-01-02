@@ -2551,11 +2551,11 @@ if [ "${agentgateway_container_count}" -ne 1 ]; then
 fi
 # endpointPicker must target the EPP Service FQDN, not loopback.
 if ! grep -q -- 'host: "ag-svc-epp.ag-ns.svc.cluster.local:9002"' "${agentgateway_service_mode_output}"; then
-  echo "Agentgateway service mode did not point endpointPicker.host at the EPP Service FQDN"
+  echo "Agentgateway service mode did not point the endpoint-picker backend at the EPP Service FQDN"
   exit 1
 fi
 if grep -q -- 'host: "127.0.0.1:9002"' "${agentgateway_service_mode_output}"; then
-  echo "Agentgateway service mode still points endpointPicker.host at loopback"
+  echo "Agentgateway service mode still points the endpoint-picker backend at loopback"
   exit 1
 fi
 # The agentgateway config must be mounted in the proxy Deployment.
@@ -2563,6 +2563,24 @@ if ! grep -q -- 'agentgateway-config-template' "${agentgateway_service_mode_outp
   echo "Agentgateway service mode did not mount the agentgateway config in the proxy Deployment"
   exit 1
 fi
+
+echo "Verifying llm-d-router-standalone agentgateway waits router.proxy.extProcMessageTimeout for EPP..."
+# agentgateway applies no policy to an inline endpointPicker host and ends the call to EPP after 10s.
+for proxy_mode in sidecar service; do
+  for timeout_arg in "" "--set router.proxy.extProcMessageTimeout=2400s"; do
+    want_timeout=1000s
+    [ -n "${timeout_arg}" ] && want_timeout=2400s
+    agw_config=$(${HELM} template ag-timeout ${SCRIPT_ROOT}/config/charts/llm-d-router-standalone --set router.proxy.proxyType=agentgateway --set router.proxy.mode=${proxy_mode} \
+      --set router.modelServers.matchLabels.app=llm-instance-gateway --set router.inferencePool.create=false --set 'router.modelServers.targetPorts[0].number=8000' ${timeout_arg} \
+      | "${YQ}" 'select(.kind == "ConfigMap" and .data["config.yaml"] != null) | .data["config.yaml"]')
+    picker=$("${YQ}" -N '.binds[].listeners[].routes[].backends[].policies.inferenceRouting.endpointPicker | to_entries | map(.key + "=" + .value) | join(",")' <<<"${agw_config}" | sort -u)
+    picker_timeout=$("${YQ}" -N '.backends[] | select(.name == "endpoint-picker") | .policies.http.requestTimeout' <<<"${agw_config}")
+    if [ "${picker}" != "backend=/endpoint-picker" ] || [ "${picker_timeout}" != "${want_timeout}" ]; then
+      echo "Agentgateway ${proxy_mode} mode: endpointPicker '${picker}' with requestTimeout '${picker_timeout}', want backend=/endpoint-picker with ${want_timeout}"
+      exit 1
+    fi
+  done
+done
 
 echo "Verifying llm-d-router-standalone Envoy tracing follows router.proxy.tracing..."
 for proxy_mode in sidecar service; do

@@ -655,11 +655,19 @@ binds:
         policies:
           inferenceRouting:
             endpointPicker:
-              host: {{ printf "%s:%v" (include "llm-d-router.proxy.extProcHost" .) (include "llm-d-router.epp.extProcPort" .) | quote }}
+              backend: /endpoint-picker
             destinationMode: passthrough
     {{- else }}
     routes: []
     {{- end }}
+{{- /* A named backend, because agentgateway applies no policy to an inline endpointPicker host: without a
+requestTimeout, agentgateway ends the call to EPP after 10s. */}}
+backends:
+- name: endpoint-picker
+  host: {{ printf "%s:%v" (include "llm-d-router.proxy.extProcHost" .) (include "llm-d-router.epp.extProcPort" .) | quote }}
+  policies:
+    http:
+      requestTimeout: {{ .Values.router.proxy.extProcMessageTimeout | quote }}
 services:
 - name: {{ $serviceName | quote }}
   namespace: {{ $serviceNamespace | quote }}
